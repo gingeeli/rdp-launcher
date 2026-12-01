@@ -3,6 +3,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -266,10 +268,14 @@ int rl_tty_line(const char *prompt, char *out, size_t n)
 	return out[0] ? 0 : -1;
 }
 
-/* Run argv with stdin/stderr on /dev/null; capture stdout (NUL-terminated). */
-int rl_run_capture(char *const argv[], char *out, size_t outsz)
+/* Run argv with stdin/stderr on /dev/null; capture stdout (NUL-terminated).
+ * With timeout_s > 0, a program still running after that long is killed and
+ * the result is -2. */
+int rl_run_capture_t(char *const argv[], char *out, size_t outsz, int timeout_s)
 {
-	int pfd[2], dn;
+	struct pollfd p;
+	time_t end = time(NULL) + timeout_s;
+	int pfd[2], dn, left, timed_out = 0;
 	size_t len = 0;
 	ssize_t r;
 	char junk[256];
@@ -297,6 +303,20 @@ int rl_run_capture(char *const argv[], char *out, size_t outsz)
 	}
 	close(pfd[1]);
 	for (;;) {
+		if (timeout_s > 0) { /* wait for output, or the end, until the deadline */
+			left = (int)(end - time(NULL));
+			p.fd = pfd[0];
+			p.events = POLLIN;
+			p.revents = 0;
+			r = left > 0 ? poll(&p, 1, left * 1000) : 0;
+			if (r < 0 && errno == EINTR)
+				continue;
+			if (r <= 0) {
+				kill(pid, SIGKILL);
+				timed_out = 1;
+				break;
+			}
+		}
 		r = read(pfd[0], out + len, outsz - 1 - len);
 		if (r < 0 && errno == EINTR)
 			continue;
@@ -306,10 +326,21 @@ int rl_run_capture(char *const argv[], char *out, size_t outsz)
 		if (len >= outsz - 1)
 			break;
 	}
-	while ((r = read(pfd[0], junk, sizeof junk)) > 0 || (r < 0 && errno == EINTR))
+	while (!timed_out &&
+	       ((r = read(pfd[0], junk, sizeof junk)) > 0 || (r < 0 && errno == EINTR)))
 		;
 	rl_wipe(junk, sizeof junk);
 	close(pfd[0]);
 	out[len] = '\0';
-	return wait_status(pid);
+	r = wait_status(pid);
+	if (timed_out) {
+		rl_wipe(out, outsz);
+		return -2;
+	}
+	return (int)r;
+}
+
+int rl_run_capture(char *const argv[], char *out, size_t outsz)
+{
+	return rl_run_capture_t(argv, out, outsz, 0);
 }

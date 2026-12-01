@@ -1,4 +1,4 @@
-.TH RDP-LAUNCHER 1 "2026-11-23" "rdp-launcher 0.0.8" "User Commands"
+.TH RDP-LAUNCHER 1 "2026-12-01" "rdp-launcher 0.0.9" "User Commands"
 .SH NAME
 rdp-launcher \- open a remote desktop to a saved machine
 .SH SYNOPSIS
@@ -40,7 +40,13 @@ save it as a host, and connect.
 Connect using an .rdp file (also accepted as the only argument). The host is
 added to the saved list with an
 .B rdpfile
-entry, and FreeRDP loads the file's other settings.
+entry, and FreeRDP loads the file's other settings, except those that share
+this computer with the remote one (drives, devices, printers, cameras,
+microphone, ports, smart cards): those are left out, and reported. Opened from
+the app, a file not used before is confirmed first. To share something, add
+the FreeRDP option to the host's
+.B args
+line.
 .TP
 .BI remove " host"
 Delete a saved host and its stored password.
@@ -61,6 +67,8 @@ Store the RDP password (macOS Keychain via
 elsewhere the Secret Service via
 .BR secret-tool ).
 The tool itself prompts for the password, with echo off.
+Without a display (an SSH login), a locked keyring is given 8 seconds to
+answer; after that the saved password is treated as unavailable.
 .TP
 .BI forget-password " host"
 Remove the stored password.

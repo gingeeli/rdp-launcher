@@ -2,7 +2,7 @@
 #ifndef RL_H
 #define RL_H
 
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700 /* POSIX.1-2008 + XSI (realpath) */
 
 #include <stddef.h>
 #include <sys/types.h>
@@ -58,6 +58,8 @@ int  rl_xdg_dir(const char *env, const char *fallback, char *out, size_t n);
 int  rl_find_exe(const char *name, const char *const extra_dirs[], char *out, size_t n);
 int  rl_run(char *const argv[]);         /* inherit stdio, wait, exit status or -1 */
 int  rl_run_capture(char *const argv[], char *out, size_t outsz);
+/* Same, but give up after timeout_s seconds (0 = wait forever): returns -2. */
+int  rl_run_capture_t(char *const argv[], char *out, size_t outsz, int timeout_s);
 int  rl_run_input(char *const argv[], const char *in, size_t len); /* feed stdin */
 int  rl_tty_line(const char *prompt, char *out, size_t n);  /* 0 ok, -1 none */
 
@@ -75,7 +77,10 @@ void rl_host_touch(const char *key);                    /* mark as recently used
 int  rl_host_list(char keys[][RL_KEY], int max, int by_recent); /* count, or -1 */
 int  rl_host_create(const char *key);                   /* write template */
 int  rl_parse_target(const char *in, char *host, size_t n, int *port); /* host[:port] */
-int  rl_rdp_import(const char *path, struct rl_host *h); /* .rdp file -> host */
+/* .rdp file -> host. shares gets what the file asks to share ("drives, printers"). */
+int  rl_rdp_import(const char *path, struct rl_host *h, char *shares, size_t ssz);
+/* Copy an .rdp file to dst without its sharing settings. 0 ok, -1 failed. */
+int  rl_rdp_filter(const char *src, const char *dst);
 
 /* probe.c */
 int  rl_probe(const char *addr, int port, int timeout_ms); /* 0 open, 1 no answer, 2 no such name */
@@ -94,10 +99,10 @@ const char *plat_secret_hint(void);
 const char *plat_unreach_hint(void);       /* extra text for "can't reach" in the app */
 int  plat_permission_wait_s(void);         /* GUI retry window for a first LAN connect */
 void plat_client_env(void);                /* OS defaults for FreeRDP's environment */
-int  plat_secret_get(const char *key, char *out, size_t n); /* 0 found, 1 none, -1 no tool */
+int  plat_secret_get(const char *key, char *out, size_t n); /* 0 found, 1 none, -1 no tool, -2 no answer */
 int  plat_secret_set(const char *key);     /* interactive; 0 ok */
 int  plat_secret_put(const char *key, const char *pw); /* non-interactive; 0 ok */
-int  plat_secret_forget(const char *key);  /* 0 ok, 1 none, -1 no tool */
+int  plat_secret_forget(const char *key);  /* 0 ok, 1 none, -1 no tool, -2 no answer */
 const char *plat_picker(void);             /* NULL if none */
 
 /* Main picker: saved hosts plus Connect / New… / Remove… / Cancel buttons.

@@ -38,7 +38,8 @@ int rl_find_freerdp(char *out, size_t n)
 	return -1;
 }
 
-static int log_path(const char *key, char *out, size_t n)
+/* $XDG_STATE_HOME/rdp-launcher/<key><ext>, creating the directory. */
+static int state_path(const char *key, const char *ext, char *out, size_t n)
 {
 	char base[RL_PATH], dir[RL_PATH];
 	int r;
@@ -48,7 +49,7 @@ static int log_path(const char *key, char *out, size_t n)
 	r = snprintf(dir, sizeof dir, "%s/rdp-launcher", base);
 	if (r < 0 || (size_t)r >= sizeof dir || rl_mkdir_p(dir))
 		return -1;
-	r = snprintf(out, n, "%s/%s.log", dir, key);
+	r = snprintf(out, n, "%s/%s%s", dir, key, ext);
 	return (r < 0 || (size_t)r >= n) ? -1 : 0;
 }
 
@@ -85,15 +86,21 @@ static int scan_log(const char *path, char *why, size_t n)
 static int write_args(int fd, const struct rl_host *h, int ai, const char *pw)
 {
 	const char *addr = h->addrs[ai];
+	char copy[RL_PATH];
 	int i, bad = 0;
 
 	/* An .rdp file first: FreeRDP loads its settings (screen size, etc.) and
-	 * the options after it (address that answered, login) take precedence. */
+	 * the options after it (address that answered, login) take precedence.
+	 * FreeRDP gets a copy without the file's sharing settings (drives,
+	 * printers...), so a file from someone else can't expose this computer. */
 	if (h->rdpfile[0]) {
-		if (access(h->rdpfile, R_OK) == 0)
-			bad |= dprintf(fd, "%s\n", h->rdpfile) < 0;
-		else
+		if (access(h->rdpfile, R_OK) != 0)
 			rl_note("%s is gone; connecting with the saved settings only", h->rdpfile);
+		else if (state_path(h->key, ".rdp", copy, sizeof copy) ||
+			 rl_rdp_filter(h->rdpfile, copy))
+			rl_note("cannot read %s; connecting with the saved settings only", h->rdpfile);
+		else
+			bad |= dprintf(fd, "%s\n", copy) < 0;
 	}
 
 	/* An IPv6 literal must be bracketed in /v: */
@@ -144,7 +151,7 @@ static int run_logged(const struct rl_host *h, const char *exe, char *const argv
 	int st, code, lfd, dn, started;
 	pid_t pid;
 
-	if (log_path(h->key, log, sizeof log))
+	if (state_path(h->key, ".log", log, sizeof log))
 		rl_copy(log, sizeof log, "/dev/null");
 	pid = fork();
 	if (pid < 0) {

@@ -525,6 +525,8 @@ int plat_open_windows_app(const struct rl_host *h, int ai)
 
 #else /* ------------------------------------------- Linux, BSD, other */
 
+#include <stdlib.h>
+
 static const char *const exe_dirs[] = {
 	"/usr/local/bin", "/usr/bin", "/bin", "/snap/bin", NULL
 };
@@ -561,6 +563,23 @@ static int is_zenity(void)
 	return p && !strcmp(p, "zenity");
 }
 
+/* A locked keyring makes secret-tool wait for an unlock window on the desktop.
+ * Without a display here (an SSH login, say) nobody can see that window from
+ * this session, so stop waiting after a few seconds. 0 = no limit. */
+static int secret_wait_s(void)
+{
+	const char *x = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+
+	return ((x && *x) || (w && *w)) ? 0 : 8;
+}
+
+static int secret_no_answer(void)
+{
+	rl_note("the keyring did not answer (is it locked? unlock it on the desktop); "
+		"continuing without it");
+	return -2;
+}
+
 int plat_secret_get(const char *key, char *out, size_t n)
 {
 	char *argv[] = { "secret-tool", "lookup", "service", SERVICE, "host", (char *)key, NULL };
@@ -568,7 +587,9 @@ int plat_secret_get(const char *key, char *out, size_t n)
 
 	if (!have("secret-tool"))
 		return -1;
-	r = rl_run_capture(argv, out, n);
+	r = rl_run_capture_t(argv, out, n, secret_wait_s());
+	if (r == -2)
+		return secret_no_answer();
 	if (r != 0 || !out[0]) {
 		rl_wipe(out, n);
 		return 1;
@@ -607,10 +628,14 @@ int plat_secret_forget(const char *key)
 {
 	char out[64];
 	char *argv[] = { "secret-tool", "clear", "service", SERVICE, "host", (char *)key, NULL };
+	int r;
 
 	if (!have("secret-tool"))
 		return -1;
-	return rl_run_capture(argv, out, sizeof out) == 0 ? 0 : 1;
+	r = rl_run_capture_t(argv, out, sizeof out, secret_wait_s());
+	if (r == -2)
+		return secret_no_answer();
+	return r == 0 ? 0 : 1;
 }
 
 /* Run a dialog program; 0 ok (output captured), 1 cancelled, -1 missing. */

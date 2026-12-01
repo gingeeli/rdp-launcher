@@ -87,6 +87,17 @@ if command -v python3 >/dev/null 2>&1; then
 	grep -q '^user *= win$' "$H/127.0.0.1-3.conf" 2>/dev/null && echo "ok   UTF-16 user read" ||
 		{ echo "FAIL UTF-16 user read"; fail=1; }
 fi
+# Sharing settings in an .rdp file are reported (and not passed on).
+printf 'full address:s:127.0.0.1:4\r\nDrivesToRedirect:s:*\r\n redirectprinters :i:1\r\nredirectcomports:i:0\r\naudiocapturemode:i:0\r\n' >"$T/share.rdp"
+expect 4 ".rdp with sharing settings"   "$BIN" open "$T/share.rdp" </dev/null
+if grep -q 'asks to share your drives, printers with 127.0.0.1; not shared' "$T/out"; then
+	echo "ok   sharing settings reported, off ones ignored"
+else
+	echo "FAIL sharing settings reported, off ones ignored"; sed 's/^/     /' "$T/out"; fail=1
+fi
+expect 4 ".rdp opened a second time"    "$BIN" open "$T/share.rdp" </dev/null
+grep -q 'asks to share' "$T/out" && { echo "FAIL known .rdp file is not reported again"; fail=1; } ||
+	echo "ok   known .rdp file is not reported again"
 printf 'username:s:nobody\r\n' >"$T/noaddr.rdp"
 expect 3 ".rdp without an address"      "$BIN" open "$T/noaddr.rdp"
 

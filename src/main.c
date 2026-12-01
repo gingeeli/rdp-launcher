@@ -135,17 +135,52 @@ static int cmd_new(void)
 	return cmd_connect_host(&h);
 }
 
+/* An .rdp file not used before: say where it leads and what it asks to share,
+ * since the file may come from someone else. In the app this is a question;
+ * in a terminal the user typed the file name, so a note is enough.
+ * Returns 1 to go ahead. */
+static int confirm_rdp(const char *path, const struct rl_host *h, const char *shares)
+{
+	char msg[3 * RL_STR + 256];
+	const char *base = strrchr(path, '/');
+	size_t len;
+
+	base = base ? base + 1 : path;
+	if (!rl_gui) {
+		if (shares[0])
+			rl_note("%s asks to share your %s with %s; not shared "
+				"(to share, add a FreeRDP option to \"args\" in the host file)",
+				base, shares, h->addrs[0]);
+		return 1;
+	}
+	snprintf(msg, sizeof msg, "Connect to %.200s (port %d) using \"%.200s\"?\n\n"
+		 "Only continue if you trust where this file came from.",
+		 h->addrs[0], h->port, base);
+	len = strlen(msg);
+	if (shares[0])
+		snprintf(msg + len, sizeof msg - len,
+			 "\n\nThe file asks to share your %s with that computer. "
+			 "RDP Launcher leaves that off.", shares);
+	return plat_confirm(msg, "Connect", "Cancel") == 1;
+}
+
 /* Connect using an .rdp file. The computer joins the saved list; if it's
  * already there, its saved user and extra addresses are kept and the entry
  * just remembers this file. */
 static int cmd_open(const char *path)
 {
 	struct rl_host h, old;
-	int r;
+	char shares[RL_STR];
+	int r, known = 0, have_old;
 
-	if ((r = rl_rdp_import(path, &h)) != RL_OK)
+	if ((r = rl_rdp_import(path, &h, shares, sizeof shares)) != RL_OK)
 		return r;
-	if (rl_host_exists(h.key) && rl_host_load(h.key, &old) == RL_OK) {
+	have_old = rl_host_exists(h.key) && rl_host_load(h.key, &old) == RL_OK;
+	if (have_old)
+		known = !strcmp(old.rdpfile, h.rdpfile);
+	if (!known && !confirm_rdp(path, &h, shares))
+		return RL_OK;
+	if (have_old) {
 		rl_copy(old.rdpfile, sizeof old.rdpfile, h.rdpfile);
 		if (h.user[0])
 			rl_copy(old.user, sizeof old.user, h.user);
@@ -370,6 +405,8 @@ static int cmd_forget_password(const char *key)
 		return RL_USAGE;
 	}
 	r = plat_secret_forget(key);
+	if (r == -2)
+		return RL_ESECRET; /* no answer from the store; already said so */
 	if (r < 0) {
 		rl_err("no password store tool. %s", plat_secret_hint());
 		return RL_ESECRET;

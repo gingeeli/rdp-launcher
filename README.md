@@ -6,7 +6,7 @@ A small remote desktop launcher for macOS and Linux. Pick a saved computer, or t
 
 It's a few hundred lines of portable C (C11 + POSIX), linking only against libc. Everything platform-specific is done by calling programs the OS already has.
 
-> **Status:** 0.0.x, in development. Works day to day on macOS (Apple Silicon) and Ubuntu (x86_64).
+> **Status:** 0.0.x, in development. Works day to day on macOS (Apple Silicon) and Ubuntu (x86_64); also builds and connects on Raspberry Pi OS (arm64).
 
 ## Why this exists
 
@@ -23,7 +23,7 @@ It was built with the help of **Claude** (Anthropic's AI assistant): design, C c
 
 - **Saved connections.** Recently used ones are listed first. Connect by double-click, the Connect button or Return.
 - **New connection.** Type `mypc.local`, `192.168.1.20` or `192.168.1.20:3390`. Username and password go in one box, and you can save the password.
-- **`.rdp` files.** Opens standard Remote Desktop files, UTF-8 or Windows' UTF-16. Their screen and display settings are kept.
+- **`.rdp` files.** Opens standard Remote Desktop files, UTF-8 or Windows' UTF-16. Their screen and display settings are kept. Their sharing settings (drives, printers…) are not: see [Security](#security).
 - **Several addresses per computer.** For example a `.local` name plus an IP, or a VPN name. The first one that answers is used.
 - **Passwords never touch the command line.** They're read from the macOS Keychain or the freedesktop Secret Service (GNOME Keyring / KWallet) and passed to FreeRDP through a pipe.
 - **Clear errors.** A failed connection shows FreeRDP's actual reason. Closing a session normally shows nothing.
@@ -87,12 +87,27 @@ addresses = mypc.local 192.168.1.20    # tried in order; the first that answers 
 port      = 3389
 user      = me
 client    = freerdp                    # or windows-app (macOS only)
-args      = /dynamic-resolution        # extra FreeRDP options
+args      = /dynamic-resolution        # extra FreeRDP options, e.g. /drive:docs,/home/me/Documents to share a folder
 rdpfile   = /path/to/mypc.rdp          # optional: FreeRDP also loads its settings
 env       = SDL_RENDER_VSYNC=1         # optional: NAME=value added to FreeRDP's environment
 ```
 
 Logs live in `~/.local/state/rdp-launcher/`: `rdp-launcher.log` (timestamped events, never passwords) and one FreeRDP log per computer.
+
+## Security
+
+What RDP Launcher does:
+
+- **Passwords** are kept in the system password store and reach FreeRDP through a pipe. They never appear on a command line, in the environment, in a log or in RDP Launcher's own files.
+- **`.rdp` files can't share your computer.** An `.rdp` file can ask to share your drives, printers, cameras and other devices with the remote computer. A file from someone else could use that to read your files. RDP Launcher gives FreeRDP a copy of the file without those settings, and the first time you open a file from the app it asks before connecting, showing the address the file leads to. To share something on purpose, add the FreeRDP option to `args` in the saved computer's file, e.g. `/drive:docs,/home/me/Documents`.
+- **The connection** is encrypted by FreeRDP (TLS). The remote computer's certificate is trusted on the first connection and checked after that.
+
+What to keep in mind:
+
+- **Only open `.rdp` files you trust.** The file still chooses which computer you connect to, and the clipboard is shared during a session, as in any RDP client.
+- **Make the first connection to a computer on a network you trust.** Someone who answers in its place that first time could see your password.
+- **Saved passwords are as safe as your user account.** Any program running as you can ask the password store for them. If your computer logs in without a password and the keyring has an empty password, they're stored unencrypted.
+- RDP Launcher is a small personal project. Nobody has audited it.
 
 ## Setting up an Ubuntu (GNOME) computer to connect to
 
@@ -114,7 +129,7 @@ You'll be asked twice: first for the Remote Login credentials, then for your nor
 
 **Linux**
 - `make install-desktop` registers an `application/x-rdp` type (Ubuntu otherwise treats `.rdp` as text) and makes RDP Launcher its default app.
-- Saving passwords needs an unlocked keyring, which a normal desktop session has.
+- Saving passwords needs an unlocked keyring, which a normal desktop session has. If the computer logs in automatically, there's no login password to unlock it with: the keyring asks for its own password once after each start. From a login with no display (SSH), RDP Launcher waits 8 s for a locked keyring, then carries on without the saved password.
 
 ## How it works
 

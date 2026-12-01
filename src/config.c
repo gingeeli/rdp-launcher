@@ -10,6 +10,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static const char host_template[] =
 "# rdp-launcher host file: one machine per file; the file name is its key.\n"
@@ -459,21 +460,134 @@ int rl_parse_target(const char *in, char *host, size_t n, int *port)
 	return 0;
 }
 
+/* .rdp settings that share something of this computer with the remote one.
+ * An .rdp file from someone else could use them to reach local files, so they
+ * are never passed on to FreeRDP; sharing is set up with "args" in the host file. */
+static const struct {
+	const char *key, *what;
+} share_keys[] = {
+	{ "drivestoredirect", "drives" },      { "redirectdrives", "drives" },
+	{ "devicestoredirect", "devices" },    { "usbdevicestoredirect", "USB devices" },
+	{ "camerastoredirect", "cameras" },    { "audiocapturemode", "microphone" },
+	{ "redirectprinters", "printers" },    { "redirectcomports", "serial ports" },
+	{ "redirectsmartcards", "smart cards" }, { "redirectposdevices", "devices" },
+	{ "redirectwebauthn", "security keys" }, { "redirectlocation", "location" },
+};
+#define N_SHARE_KEYS (sizeof share_keys / sizeof share_keys[0])
+
+/* One character of an .rdp file: a byte (w = 1) or a UTF-16LE unit (w = 2). */
+static unsigned rdp_unit(const unsigned char *p, size_t w)
+{
+	return w == 2 ? p[0] | (unsigned)p[1] << 8 : p[0];
+}
+
+/* Is this line (n units of width w) one of share_keys? Returns its index and
+ * sets *value to the unit after "key:", or returns -1. Blanks around the key
+ * are allowed, so a padded line can't slip past. */
+static int share_key(const unsigned char *line, size_t n, size_t w, size_t *value)
+{
+	size_t k, i, j, start = 0;
+	unsigned c;
+	const char *key;
+
+	while (start < n && ((c = rdp_unit(line + start * w, w)) == ' ' || c == '\t'))
+		start++;
+	for (k = 0; k < N_SHARE_KEYS; k++) {
+		key = share_keys[k].key;
+		for (i = start, j = 0; key[j] && i < n; i++, j++) {
+			c = rdp_unit(line + i * w, w);
+			if (c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
+			if (c != (unsigned char)key[j])
+				break;
+		}
+		if (key[j])
+			continue;
+		while (i < n && ((c = rdp_unit(line + i * w, w)) == ' ' || c == '\t'))
+			i++;
+		if (i < n && rdp_unit(line + i * w, w) == ':') {
+			if (value)
+				*value = i + 1;
+			return (int)k;
+		}
+	}
+	return -1;
+}
+
+/* Add "what" to a comma-separated list, once. */
+static void add_share(char *list, size_t n, const char *what)
+{
+	size_t len = strlen(list);
+
+	if (strstr(list, what))
+		return;
+	snprintf(list + len, n - len, "%s%s", len ? ", " : "", what);
+}
+
+int rl_rdp_filter(const char *src, const char *dst)
+{
+	static unsigned char raw[64 * 1024];
+	const unsigned char *text;
+	size_t len, w, off, i, start, units;
+	unsigned c;
+	FILE *f;
+	int fd, bad;
+
+	f = fopen(src, "rb");
+	if (!f)
+		return -1;
+	len = fread(raw, 1, sizeof raw, f);
+	bad = ferror(f) || len == sizeof raw; /* too big to be a real .rdp file */
+	fclose(f);
+	if (bad)
+		return -1;
+
+	fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+	if (!f) {
+		if (fd >= 0)
+			close(fd);
+		return -1;
+	}
+	w = (len >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) ? 2 : 1;
+	off = w == 2 ? 2 : (len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) ? 3 : 0;
+	fwrite(raw, 1, off, f); /* the byte-order mark, if any */
+	text = raw + off;
+	units = (len - off) / w;
+	for (i = 0; i < units; i++) {
+		start = i;
+		while (i < units && (c = rdp_unit(text + i * w, w)) != '\r' && c != '\n')
+			i++;
+		if (share_key(text + start * w, i - start, w, NULL) < 0)
+			fwrite(text + start * w, w, i - start, f);
+		if (i < units)
+			fwrite(text + i * w, w, 1, f); /* the line break */
+	}
+	bad = ferror(f);
+	if (fclose(f) || bad) {
+		remove(dst);
+		return -1;
+	}
+	return 0;
+}
+
 /* Read an .rdp file (Microsoft's "key:type:value" format) into a host.
  * Windows saves these as UTF-16LE with a BOM; other tools write UTF-8.
  * Only what the launcher itself needs is read (address, port, username);
  * every other setting reaches FreeRDP because h->rdpfile is passed to it. */
-int rl_rdp_import(const char *path, struct rl_host *h)
+int rl_rdp_import(const char *path, struct rl_host *h, char *shares, size_t ssz)
 {
 	static unsigned char raw[64 * 1024];
 	static char text[64 * 1024];
 	char host[RL_STR], *line, *save = NULL, *base, *abs;
 	size_t len, i, j = 0;
-	int port = 3389, file_port = 0, have_addr = 0;
+	int port = 3389, file_port = 0, have_addr = 0, k;
+	size_t val;
 	FILE *f;
 	long v;
 
 	memset(h, 0, sizeof *h);
+	shares[0] = '\0';
 	f = fopen(path, "rb");
 	if (!f) {
 		rl_err("cannot open %s: %s", path, strerror(errno));
@@ -504,6 +618,13 @@ int rl_rdp_import(const char *path, struct rl_host *h)
 				file_port = (int)v;
 		} else if (!strncasecmp(line, "username:s:", 11)) {
 			rl_copy(h->user, sizeof h->user, trim(line + 11));
+		} else if ((k = share_key((unsigned char *)line, strlen(line), 1, &val)) >= 0) {
+			/* "key:s:value" or "key:i:value"; empty and 0 mean "don't share" */
+			char *value = strchr(line + val, ':');
+
+			value = value ? trim(value + 1) : "";
+			if (*value && strcmp(value, "0"))
+				add_share(shares, ssz, share_keys[k].what);
 		}
 	}
 	if (!have_addr) {
